@@ -1,0 +1,594 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { 
+  getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp, runTransaction 
+} from 'firebase/firestore';
+import { 
+  ShoppingCart, ShoppingBag, Plus, Minus, X, Heart, Search, 
+  Cake, Star, Edit2, Trash2, User, Settings, BarChart3, TrendingUp, DollarSign, Calendar, Package, Camera, Upload, Image as ImageIcon, ClipboardList, Clock, CheckCircle2, Utensils, Lock, LogOut, AlertTriangle, Box, Banknote, CreditCard, ChevronRight, MessageCircle, Check, TrendingDown, Receipt, Wallet
+} from 'lucide-react';
+
+// Firebase Configuration
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'polka-cakes-app';
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [expenses, setExpenses] = useState([]); 
+  const [cart, setCart] = useState([]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [adminTab, setAdminTab] = useState('products'); 
+  const [isAdminMode, setIsAdminMode] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [adminPin, setAdminPin] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [checkoutError, setCheckoutError] = useState(null);
+  
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
+  const [previewImage, setPreviewImage] = useState('');
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  
+  const fileInputRef = useRef(null);
+
+  // KONFIGURASI BISNIS
+  const BUSINESS_PHONE = "6285819164002"; 
+  const ADMIN_SECRET_PIN = "1234"; 
+
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    
+    const pRef = collection(db, 'artifacts', appId, 'public', 'data', 'products');
+    const unsubProducts = onSnapshot(pRef, (snapshot) => {
+      setProducts(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    }, (error) => console.error("Products Listener Error:", error));
+
+    const tRef = collection(db, 'artifacts', appId, 'public', 'data', 'transactions');
+    const unsubTransactions = onSnapshot(tRef, (snapshot) => {
+      setTransactions(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0)));
+    }, (error) => console.error("Transactions Listener Error:", error));
+
+    const eRef = collection(db, 'artifacts', appId, 'public', 'data', 'expenses');
+    const unsubExpenses = onSnapshot(eRef, (snapshot) => {
+      setExpenses(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0)));
+    }, (error) => console.error("Expenses Listener Error:", error));
+
+    return () => {
+      unsubProducts();
+      unsubTransactions();
+      unsubExpenses();
+    };
+  }, [user]);
+
+  // Update Status Pesanan ke Selesai
+  const markAsDone = async (orderId) => {
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'transactions', orderId), {
+        status: 'Selesai'
+      });
+    } catch (err) {
+      console.error("Gagal mengupdate status:", err);
+    }
+  };
+
+  // Fungsi Upload Gambar & Kompresi Sederhana
+  const handleImageChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const img = new Image();
+      img.src = reader.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_WIDTH = 400;
+        const scaleSize = MAX_WIDTH / img.width;
+        canvas.width = MAX_WIDTH;
+        canvas.height = img.height * scaleSize;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        setPreviewImage(dataUrl);
+        setIsUploading(false);
+      };
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveProduct = async (e) => {
+    e.preventDefault();
+    const formData = new FormData(e.target);
+    const data = {
+      name: formData.get('name'),
+      price: Number(formData.get('price')),
+      stock: Number(formData.get('stock')),
+      category: formData.get('category') || 'Umum',
+      image: previewImage || 'https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&q=80&w=300',
+    };
+
+    try {
+      if (editingProduct?.id) {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'products', editingProduct.id), data);
+      } else {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'products'), data);
+      }
+      setIsModalOpen(false);
+      setPreviewImage('');
+    } catch (err) { console.error(err); }
+  };
+
+  const handleAddExpense = async (e) => {
+    e.preventDefault();
+    const formData = new FormData(e.target);
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'expenses'), {
+        amount: Number(formData.get('amount')),
+        note: formData.get('note'),
+        timestamp: serverTimestamp()
+      });
+      setIsExpenseModalOpen(false);
+    } catch (err) { console.error(err); }
+  };
+
+  const deleteExpense = async (id) => {
+    try { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'expenses', id)); } catch (err) {}
+  };
+
+  // FUNGSI CHECKOUT WHATSAPP OTOMATIS
+  const handleCheckout = async () => {
+    if (cart.length === 0 || isCheckingOut) return;
+    setIsCheckingOut(true);
+    setCheckoutError(null);
+
+    try {
+      await runTransaction(db, async (transaction) => {
+        // 1. Verifikasi Stok Terlebih Dahulu
+        const productRefs = cart.map(item => ({
+          ref: doc(db, 'artifacts', appId, 'public', 'data', 'products', item.id),
+          id: item.id,
+          qty: item.quantity
+        }));
+
+        const productDocs = await Promise.all(productRefs.map(p => transaction.get(p.ref)));
+
+        productDocs.forEach((docSnap, idx) => {
+          if (!docSnap.exists()) throw new Error(`Produk ${cart[idx].name} tidak ditemukan!`);
+          const currentStock = docSnap.data().stock || 0;
+          if (currentStock < productRefs[idx].qty) {
+            throw new Error(`Maaf, stok ${docSnap.data().name} tidak mencukupi (Sisa: ${currentStock})`);
+          }
+        });
+
+        // 2. Update Stok & Catat Transaksi
+        productRefs.forEach((p, idx) => {
+          const newStock = productDocs[idx].data().stock - p.qty;
+          transaction.update(p.ref, { stock: newStock });
+        });
+
+        const orderId = `PK-${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
+        const transactionData = {
+          orderId,
+          items: cart.map(i => ({ name: i.name, qty: i.quantity, price: i.price })),
+          total: cartTotal,
+          timestamp: serverTimestamp(),
+          paymentMethod: 'WhatsApp Order',
+          status: 'Baru'
+        };
+
+        const newOrderRef = doc(collection(db, 'artifacts', appId, 'public', 'data', 'transactions'));
+        transaction.set(newOrderRef, transactionData);
+
+        // 3. Format Pesan WhatsApp
+        const itemDetails = cart.map(i => `🍰 *${i.name}* (${i.quantity}x)\n   _Rp ${(i.price * i.quantity).toLocaleString('id-ID')}_`).join('\n\n');
+        
+        const message = `*PESANAN BARU POLKA CAKES*\n` +
+                        `--------------------------------\n` +
+                        `🆔 *ID Pesanan:* ${orderId}\n` +
+                        `📅 *Waktu:* ${new Date().toLocaleString('id-ID')}\n\n` +
+                        `*Rincian Pesanan:*\n${itemDetails}\n\n` +
+                        `--------------------------------\n` +
+                        `💰 *TOTAL BAYAR:* Rp ${cartTotal.toLocaleString('id-ID')}\n` +
+                        `--------------------------------\n\n` +
+                        `_Mohon segera diproses ya kak, terima kasih!_`;
+
+        const waUrl = `https://wa.me/${BUSINESS_PHONE}?text=${encodeURIComponent(message)}`;
+
+        // 4. Reset Cart & Buka WhatsApp
+        setCart([]);
+        setIsCartOpen(false);
+        window.open(waUrl, '_blank');
+      });
+    } catch (err) {
+      setCheckoutError(err.message);
+    } finally {
+      setIsCheckingOut(false);
+    }
+  };
+
+  const reportStats = useMemo(() => {
+    const totalIn = transactions.reduce((s, t) => s + (t.total || 0), 0);
+    const totalOut = expenses.reduce((s, e) => s + (e.amount || 0), 0);
+    return {
+      totalRevenue: totalIn,
+      totalExpenses: totalOut,
+      netProfit: totalIn - totalOut
+    };
+  }, [transactions, expenses]);
+
+  const financialHistory = useMemo(() => {
+    const entries = [
+      ...transactions.map(t => ({ id: t.id, type: 'IN', label: `Order ${t.orderId || ''}`, amount: t.total, time: t.timestamp, method: t.paymentMethod })),
+      ...expenses.map(e => ({ id: e.id, type: 'OUT', label: e.note, amount: e.amount, time: e.timestamp, method: 'Operasional' }))
+    ];
+    return entries.sort((a, b) => (b.time?.seconds || 0) - (a.time?.seconds || 0));
+  }, [transactions, expenses]);
+
+  const addToCart = (product) => {
+    if (isAdminMode || product.stock <= 0) return;
+    setCart(prev => {
+      const existing = prev.find(item => item.id === product.id);
+      if (existing) return prev.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
+      return [...prev, { ...product, quantity: 1 }];
+    });
+  };
+
+  const updateCartQuantity = (id, delta) => {
+    setCart(prev => prev.map(item => item.id === id ? { ...item, quantity: Math.max(0, item.quantity + delta) } : item).filter(i => i.quantity > 0));
+  };
+
+  const cartTotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+  const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  return (
+    <div className="min-h-screen bg-pink-50 font-sans pb-28 text-gray-900">
+      <header className="sticky top-0 z-30 bg-white/80 backdrop-blur-md shadow-sm px-4 py-4 border-b border-pink-100 text-center">
+        <div className="max-w-md mx-auto">
+          <div className="flex justify-between items-center mb-1">
+            <div className="w-10"></div>
+            <h1 className="text-2xl font-black text-pink-600 italic">POLKA<span className="text-gray-800">CAKES</span></h1>
+            <button onClick={() => isAdminMode ? setIsAdminMode(false) : setShowLoginModal(true)} className={`p-2 rounded-full ${isAdminMode ? 'bg-red-500 text-white shadow-lg' : 'bg-gray-100 text-gray-400'}`}>
+               {isAdminMode ? <LogOut size={20}/> : <Settings size={20}/>}
+            </button>
+          </div>
+          <p className="text-[9px] font-bold text-gray-400 uppercase tracking-tight">Perum Alam Pesona Blok P33 No. 24</p>
+        </div>
+      </header>
+
+      <main className="max-w-md mx-auto px-4 mt-6">
+        {isAdminMode ? (
+          <div className="space-y-6">
+            <div className="flex bg-white p-1 rounded-2xl shadow-sm border border-pink-100">
+              {['products', 'orders', 'reports'].map(tab => (
+                <button key={tab} onClick={() => setAdminTab(tab)} className={`flex-1 py-2 rounded-xl text-[10px] font-bold uppercase transition-all ${adminTab === tab ? 'bg-gray-900 text-white shadow-md' : 'text-gray-400'}`}>
+                  {tab === 'products' ? 'Menu' : tab === 'orders' ? 'Pesanan' : 'Laporan'}
+                </button>
+              ))}
+            </div>
+
+            {adminTab === 'orders' && (
+              <div className="space-y-4 pb-20 animate-in fade-in duration-500">
+                <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest ml-2">Daftar Pesanan Masuk</h3>
+                {transactions.length > 0 ? (
+                  transactions.map((order) => (
+                    <div key={order.id} className={`bg-white rounded-[32px] p-6 shadow-sm border ${order.status === 'Selesai' ? 'opacity-60 grayscale-[0.5]' : 'border-pink-50'}`}>
+                      <div className="flex justify-between items-start mb-4">
+                        <div>
+                          <p className={`text-[10px] font-black uppercase tracking-widest ${order.status === 'Selesai' ? 'text-gray-400' : 'text-pink-500'}`}>{order.orderId}</p>
+                          <p className="text-[9px] text-gray-400 font-bold uppercase">
+                            {order.timestamp?.seconds ? new Date(order.timestamp.seconds * 1000).toLocaleString('id-ID') : 'Baru'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                           {order.status !== 'Selesai' ? (
+                             <>
+                                <span className="bg-yellow-100 text-yellow-700 text-[8px] font-black px-3 py-1 rounded-full uppercase">
+                                  Baru
+                                </span>
+                                <button 
+                                  onClick={() => markAsDone(order.id)}
+                                  className="p-2 bg-green-500 text-white rounded-full shadow-lg active:scale-90 transition-transform"
+                                  title="Tandai Selesai"
+                                >
+                                  <Check size={14} />
+                                </button>
+                             </>
+                           ) : (
+                             <span className="bg-green-100 text-green-600 text-[8px] font-black px-3 py-1 rounded-full uppercase flex items-center gap-1">
+                               <CheckCircle2 size={10} /> Selesai
+                             </span>
+                           )}
+                        </div>
+                      </div>
+                      <div className="space-y-2 border-y border-gray-50 py-3 my-3">
+                        {order.items?.map((item, idx) => (
+                          <div key={idx} className="flex justify-between items-center text-xs">
+                            <span className="text-gray-600 font-bold">{item.qty}x {item.name}</span>
+                            <span className="text-gray-400 font-medium">Rp {(item.price * item.qty).toLocaleString('id-ID')}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-[10px] font-black text-gray-400 uppercase">Total Bayar</span>
+                        <span className="text-lg font-black text-gray-900">Rp {order.total?.toLocaleString('id-ID')}</span>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="bg-white rounded-[32px] p-10 text-center border-2 border-dashed border-gray-100">
+                    <ShoppingBag className="mx-auto text-gray-200 mb-2" size={40} />
+                    <p className="text-xs font-bold text-gray-400 uppercase">Belum ada pesanan hari ini</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {adminTab === 'reports' && (
+               <div className="space-y-4 pb-10 animate-in fade-in duration-500">
+                  <div className="bg-white p-6 rounded-[32px] shadow-sm text-center border-b-4 border-pink-500">
+                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Laba Bersih</p>
+                    <h2 className={`text-3xl font-black ${reportStats.netProfit >= 0 ? 'text-gray-900' : 'text-red-500'}`}>
+                      Rp {reportStats.netProfit.toLocaleString('id-ID')}
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="bg-green-50 p-5 rounded-[32px] border border-green-100">
+                       <TrendingUp className="text-green-600 mb-2" size={20} />
+                       <p className="text-[10px] font-bold text-green-700 uppercase">Uang Masuk</p>
+                       <p className="text-lg font-black text-green-800">Rp {reportStats.totalRevenue.toLocaleString('id-ID')}</p>
+                    </div>
+                    <div className="bg-red-50 p-5 rounded-[32px] border border-red-100">
+                       <TrendingDown className="text-red-600 mb-2" size={20} />
+                       <p className="text-[10px] font-bold text-red-700 uppercase">Uang Keluar</p>
+                       <p className="text-lg font-black text-red-800">Rp {reportStats.totalExpenses.toLocaleString('id-ID')}</p>
+                    </div>
+                  </div>
+                  <button onClick={() => setIsExpenseModalOpen(true)} className="w-full bg-gray-900 text-white py-4 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg active:scale-95 transition-transform">
+                    <Receipt size={18} /> Catat Pengeluaran
+                  </button>
+                  <div className="mt-8">
+                    <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-4 ml-2">Detail Kas</h3>
+                    <div className="space-y-3">
+                      {financialHistory.map((item) => (
+                        <div key={item.id} className="bg-white p-4 rounded-2xl flex justify-between items-center shadow-sm border border-gray-100">
+                           <div className="flex items-center gap-3">
+                              <div className={`p-2 rounded-full ${item.type === 'IN' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                                {item.type === 'IN' ? <TrendingUp size={16}/> : <TrendingDown size={16}/>}
+                              </div>
+                              <div>
+                                <p className="text-sm font-bold text-gray-800">{item.label}</p>
+                                <p className="text-[9px] text-gray-400 uppercase font-bold">
+                                  {item.time?.seconds ? new Date(item.time.seconds * 1000).toLocaleString('id-ID') : 'Baru'}
+                                </p>
+                              </div>
+                           </div>
+                           <div className="text-right">
+                              <p className={`text-sm font-black ${item.type === 'IN' ? 'text-green-600' : 'text-red-500'}`}>
+                                {item.type === 'IN' ? '+' : '-'}Rp {item.amount?.toLocaleString('id-ID')}
+                              </p>
+                              {item.type === 'OUT' && (
+                                <button onClick={() => deleteExpense(item.id)} className="text-gray-300 mt-1"><Trash2 size={12}/></button>
+                              )}
+                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+               </div>
+            )}
+
+            {adminTab === 'products' && (
+               <div className="space-y-4 pb-20">
+                  <button onClick={() => { setEditingProduct(null); setPreviewImage(''); setIsModalOpen(true); }} className="w-full bg-pink-600 text-white py-4 rounded-2xl font-bold shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-transform"><Plus size={18}/> Tambah Menu</button>
+                  <div className="grid grid-cols-2 gap-4">
+                    {products.map(p => (
+                      <div key={p.id} className="bg-white rounded-[32px] p-3 shadow-sm border border-pink-50 relative overflow-hidden group">
+                        <img src={p.image} className="w-full aspect-square object-cover rounded-[24px] mb-2 shadow-inner" />
+                        <h4 className="text-xs font-bold px-1 truncate">{p.name}</h4>
+                        <div className="flex justify-between items-center px-1">
+                          <p className="text-[10px] font-black text-pink-500">Rp {p.price?.toLocaleString('id-ID')}</p>
+                          <p className="text-[8px] font-bold text-gray-400">Stok: {p.stock}</p>
+                        </div>
+                        <div className="absolute top-2 right-2 flex flex-col gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button onClick={() => { setEditingProduct(p); setPreviewImage(p.image); setIsModalOpen(true); }} className="p-2 bg-white/90 rounded-full text-blue-500 shadow-xl backdrop-blur-sm"><Edit2 size={14}/></button>
+                          <button onClick={() => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'products', p.id))} className="p-2 bg-white/90 rounded-full text-red-500 shadow-xl backdrop-blur-sm"><Trash2 size={14}/></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+               </div>
+            )}
+          </div>
+        ) : (
+          /* Tampilan Pelanggan */
+          <>
+            <div className="relative mb-6">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-300" size={18} />
+              <input type="text" placeholder="Mau jajan apa hari ini?" onChange={e => setSearchQuery(e.target.value)} className="w-full pl-12 pr-4 py-4 bg-white rounded-[24px] shadow-sm border border-pink-50 outline-none focus:ring-2 focus:ring-pink-200 transition-all" />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              {products.filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase())).map(product => (
+                <div key={product.id} className="bg-white rounded-[32px] p-3 shadow-sm border border-pink-50 animate-in zoom-in-95 duration-300">
+                  <img src={product.image} className="w-full aspect-square object-cover rounded-[24px] mb-3" />
+                  <h4 className="text-sm font-bold px-1 truncate">{product.name}</h4>
+                  <div className="flex justify-between items-center mt-2 px-1">
+                    <span className="text-sm font-black text-pink-600">Rp {product.price?.toLocaleString('id-ID')}</span>
+                    <button onClick={() => addToCart(product)} disabled={product.stock <= 0} className={`p-2 rounded-xl transition-colors ${product.stock > 0 ? 'bg-gray-900 text-white active:bg-pink-600' : 'bg-gray-100 text-gray-300 cursor-not-allowed'}`}>
+                      {product.stock > 0 ? <Plus size={18}/> : <X size={18}/>}
+                    </button>
+                  </div>
+                  {product.stock <= 0 && <p className="text-[10px] text-red-500 font-bold mt-1 text-center uppercase tracking-tighter">Habis Boss!</p>}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* MODAL INPUT MENU */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={() => setIsModalOpen(false)}>
+          <div className="bg-white w-full max-w-sm rounded-[40px] p-8 shadow-2xl animate-in slide-in-from-bottom-10" onClick={e => e.stopPropagation()}>
+            <h3 className="text-xl font-black mb-6 text-center uppercase tracking-tighter">
+              {editingProduct ? 'Edit Menu' : 'Tambah Menu'}
+            </h3>
+            <form onSubmit={handleSaveProduct} className="space-y-4">
+              <div className="relative w-32 h-32 mx-auto mb-6">
+                <div className="w-full h-full bg-gray-50 rounded-[32px] border-2 border-dashed border-gray-200 flex items-center justify-center overflow-hidden">
+                  {previewImage ? (
+                    <img src={previewImage} className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="text-center text-gray-400">
+                      <Camera size={32} className="mx-auto mb-1" />
+                      <p className="text-[8px] font-bold uppercase">Foto Menu</p>
+                    </div>
+                  )}
+                </div>
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="absolute -bottom-2 -right-2 p-3 bg-pink-600 text-white rounded-2xl shadow-lg active:scale-90 transition-transform">
+                  <Upload size={16} />
+                </button>
+                <input type="file" ref={fileInputRef} onChange={handleImageChange} accept="image/*" className="hidden" />
+              </div>
+
+              <div className="space-y-3">
+                <input name="name" defaultValue={editingProduct?.name} placeholder="Nama Kue" required className="w-full bg-gray-50 p-4 rounded-2xl text-sm font-bold border-none ring-1 ring-gray-100 focus:ring-pink-500 transition-all" />
+                <div className="flex gap-2">
+                  <input name="price" type="number" defaultValue={editingProduct?.price} placeholder="Harga" required className="flex-1 bg-gray-50 p-4 rounded-2xl text-sm font-bold border-none ring-1 ring-gray-100 focus:ring-pink-500" />
+                  <input name="stock" type="number" defaultValue={editingProduct?.stock} placeholder="Stok" required className="w-24 bg-gray-50 p-4 rounded-2xl text-sm font-bold border-none ring-1 ring-gray-100 focus:ring-pink-500" />
+                </div>
+              </div>
+
+              <div className="flex gap-3 pt-4">
+                <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 py-4 text-gray-400 font-black text-xs uppercase">Batal</button>
+                <button type="submit" disabled={isUploading} className="flex-[2] py-4 bg-pink-600 text-white rounded-[24px] font-black shadow-lg shadow-pink-200 active:scale-95 transition-all">
+                  {isUploading ? 'Sabar...' : 'Simpan Menu'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL INPUT PENGELUARAN */}
+      {isExpenseModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" onClick={() => setIsExpenseModalOpen(false)}>
+           <div className="bg-white w-full max-w-xs rounded-[40px] p-8 animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
+              <h3 className="text-center font-black mb-6 uppercase tracking-widest text-gray-400 text-xs">Uang Keluar</h3>
+              <form onSubmit={handleAddExpense} className="space-y-4">
+                 <input name="note" required placeholder="Beli apa boss? (Contoh: Mentega)" className="w-full bg-gray-50 p-4 rounded-2xl text-sm font-bold ring-1 ring-gray-100" />
+                 <input name="amount" type="number" required placeholder="Nominal (Rp)" className="w-full bg-gray-50 p-4 rounded-2xl text-sm font-black ring-1 ring-gray-100" />
+                 <button type="submit" className="w-full py-4 bg-red-500 text-white rounded-[24px] font-black shadow-lg active:scale-95 transition-all">Catat Biaya</button>
+              </form>
+           </div>
+        </div>
+      )}
+
+      {/* LOGIN MODAL */}
+      {showLoginModal && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl" onClick={() => setShowLoginModal(false)}>
+          <div className="bg-white w-full max-w-xs rounded-[48px] p-10 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="w-16 h-16 bg-pink-50 text-pink-500 rounded-3xl flex items-center justify-center mx-auto mb-6"><Lock size={32}/></div>
+            <h3 className="text-center font-black mb-6 uppercase">Admin Area</h3>
+            <form onSubmit={(e) => { e.preventDefault(); if(adminPin === ADMIN_SECRET_PIN) { setIsAdminMode(true); setShowLoginModal(false); setAdminPin(''); } else { setLoginError('PIN SALAH BOSS'); } }}>
+              <input type="password" maxLength={4} value={adminPin} onChange={(e) => setAdminPin(e.target.value)} className="w-full text-center text-5xl font-black bg-gray-50 p-5 rounded-3xl mb-4 outline-none border-none ring-2 ring-pink-50" autoFocus />
+              {loginError && <p className="text-center text-red-500 text-[10px] font-black mb-4 animate-bounce">{loginError}</p>}
+              <button className="w-full py-5 bg-gray-900 text-white rounded-3xl font-black shadow-xl active:scale-95 transition-all">MASUK</button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM NAV */}
+      <nav className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-sm bg-gray-900/95 backdrop-blur-md rounded-[32px] p-2 flex justify-around items-center shadow-2xl z-40 border border-white/10">
+        <button onClick={() => { setIsAdminMode(false); setIsCartOpen(false); }} className={`p-4 rounded-[24px] transition-all ${!isAdminMode ? 'bg-pink-600 text-white shadow-lg shadow-pink-500/50' : 'text-gray-500'}`}><Package size={24} /></button>
+        <button onClick={() => setShowLoginModal(true)} className={`p-4 rounded-[24px] transition-all ${isAdminMode ? 'bg-pink-600 text-white shadow-lg shadow-pink-500/50' : 'text-gray-500'}`}><Lock size={24} /></button>
+        <button onClick={() => setIsCartOpen(true)} className="p-4 text-gray-500 relative">
+          <ShoppingBag size={24} />
+          {cartCount > 0 && <span className="absolute top-3 right-3 w-5 h-5 bg-pink-500 text-white text-[10px] font-black rounded-full flex items-center justify-center animate-bounce border-2 border-gray-900">{cartCount}</span>}
+        </button>
+      </nav>
+
+      {/* KERANJANG */}
+      {isCartOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setIsCartOpen(false)}>
+          <div className="bg-white w-full max-w-md rounded-[48px] p-10 animate-slide-up shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center mb-8">
+              <h2 className="text-2xl font-black">Pesananmu</h2>
+              <button onClick={() => setIsCartOpen(false)} className="p-2 bg-gray-100 rounded-full"><X size={20}/></button>
+            </div>
+            
+            {checkoutError && (
+              <div className="mb-4 p-4 bg-red-50 text-red-600 rounded-2xl flex items-center gap-2 text-xs font-bold animate-pulse">
+                <AlertTriangle size={16} /> {checkoutError}
+              </div>
+            )}
+
+            <div className="space-y-4 mb-8 max-h-[40vh] overflow-y-auto no-scrollbar">
+              {cart.map(i => (
+                <div key={i.id} className="flex justify-between items-center bg-gray-50 p-4 rounded-3xl border border-gray-100">
+                  <div>
+                    <p className="text-sm font-bold">{i.name}</p>
+                    <p className="text-[10px] font-black text-pink-500">Rp {(i.price * i.quantity).toLocaleString('id-ID')}</p>
+                  </div>
+                  <div className="flex items-center gap-4 bg-white p-2 rounded-2xl shadow-sm">
+                    <button onClick={() => updateCartQuantity(i.id, -1)} className="p-1 text-gray-400"><Minus size={14}/></button>
+                    <span className="font-black text-sm w-4 text-center">{i.quantity}</span>
+                    <button onClick={() => updateCartQuantity(i.id, 1)} className="p-1 text-pink-500"><Plus size={14}/></button>
+                  </div>
+                </div>
+              ))}
+              {cart.length === 0 && <div className="text-center py-10 text-gray-400 font-bold uppercase tracking-widest">Kosong Boss!</div>}
+            </div>
+            {cart.length > 0 && (
+              <>
+                <div className="flex justify-between items-center mb-8 px-2"><span className="text-gray-400 font-black uppercase text-xs tracking-tighter">Total Jajan</span><span className="text-3xl font-black text-gray-900">Rp {cartTotal.toLocaleString('id-ID')}</span></div>
+                <button onClick={handleCheckout} disabled={isCheckingOut} className="w-full py-5 bg-pink-600 text-white rounded-[32px] font-black shadow-xl shadow-pink-200 active:scale-95 disabled:bg-gray-400 transition-all text-lg flex items-center justify-center gap-3">
+                  {isCheckingOut ? (
+                    'Sedang Memproses...'
+                  ) : (
+                    <>
+                      <MessageCircle size={24} />
+                      Pesan via WhatsApp
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <style dangerouslySetInnerHTML={{ __html: `
+        @keyframes slide-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        .animate-slide-up { animation: slide-up 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+      `}} />
+    </div>
+  );
+};
+
+export default App;
